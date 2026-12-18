@@ -1,5 +1,4 @@
-const { app, dialog } = require('electron');
-const fetch = (...args) => import('node-fetch').then(({default: fetch}) => fetch(...args));
+const { app, dialog, shell } = require('electron');
 const currentVersion = require('./package.json').version;
 const fs = require('fs');
 const path = require('path');
@@ -34,7 +33,7 @@ function saveSettings() {
 async function checkForUpdates(window, silent = false, logger) {
     try {
         // Load current settings
-        logger.info('Checking for updates...');
+        logger?.info('Checking for updates...');
         loadSettings();
 
         // Determine which endpoint to use based on settings
@@ -42,13 +41,22 @@ async function checkForUpdates(window, silent = false, logger) {
             'https://api.github.com/repos/DarkWolfie-YouTube/twitch-marathon-timer/releases' :
             'https://api.github.com/repos/DarkWolfie-YouTube/twitch-marathon-timer/releases/latest';
 
-        const response = await fetch(endpoint);
+        const response = await fetch(endpoint, {
+            headers: {
+                'Accept': 'application/vnd.github+json',
+                'User-Agent': `twitch-marathon-timer/${currentVersion}`
+            },
+            signal: AbortSignal.timeout(15000)
+        });
+        if (!response.ok) {
+            throw new Error(`GitHub returned status ${response.status}`);
+        }
         const data = await response.json();
 
         // Handle array response for pre-releases
-        const latestRelease = settings.checkPreReleases ? 
-            data.find(release => settings.checkPreReleases || !release.prerelease) :
-            data;
+        const latestRelease = Array.isArray(data)
+            ? data.find(release => !release.draft)
+            : data;
 
         if (!latestRelease || !latestRelease.tag_name) {
             if (!silent) {
@@ -79,8 +87,8 @@ async function checkForUpdates(window, silent = false, logger) {
 
             logger.info(`Update available: ${latestVersion}`);
 
-            if (choice.response === 0) {
-                require('electron').shell.openExternal(latestRelease.html_url);
+            if (choice.response === 0 && /^https:\/\/github\.com\//.test(latestRelease.html_url || '')) {
+                shell.openExternal(latestRelease.html_url);
             }
         } else if (!silent) {
             dialog.showMessageBox(window, {
@@ -94,7 +102,7 @@ async function checkForUpdates(window, silent = false, logger) {
             logger.info(`No updates available: ${currentVersion}`);
         }
     } catch (error) {
-        console.error('Update check failed:', error);
+        (logger || console).error('Update check failed:', error);
         if (!silent) {
             dialog.showMessageBox(window, {
                 type: 'error',

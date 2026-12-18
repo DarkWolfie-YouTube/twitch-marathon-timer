@@ -3,7 +3,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const electron = require('electron');
 
-const defaultFetch = (...args) => import('node-fetch').then(({ default: fetch }) => fetch(...args));
+const defaultFetch = (...args) => fetch(...args);
 const DEVICE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
 
 class AuthManager {

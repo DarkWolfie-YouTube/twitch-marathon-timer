@@ -1,6 +1,6 @@
 {
   "name": "twitch-marathon-timer",
-  "version": "1.0.1-BETA-PreR2",
+  "version": "1.0.1-BETA-PreR3",
   "description": "A Twitch Timer that reacts to certain eventsub events to add time to a timer based on configured settings.",
   "main": "index.js",
   "scripts": {
@@ -31,17 +31,15 @@
   },
   "homepage": "https://github.com/DarkWolfie-YouTube/twitch-marathon-timer#readme",
   "dependencies": {
-    "@electron/remote": "^2.1.2",
-    "bootstrap": "^5.3.8",
-    "bootstrap-icons": "^1.13.1",
-    "dotenv": "^16.4.7",
+    "bootstrap": "^5.3.9",
+    "bootstrap-icons": "^1.13.2",
+    "dotenv": "^18.0.10",
     "font-list": "^2.1.0",
-    "node-fetch": "^3.3.2",
-    "ws": "^8.21.1"
+    "ws": "^8.23.3"
   },
   "devDependencies": {
-    "electron": "^43.1.1",
-    "electron-builder": "^26.15.3"
+    "electron": "^43.10.0",
+    "electron-builder": "^26.18.0"
   },
   "build": {
     "appId": "com.darkwolfievt.twitchmarathontimer",

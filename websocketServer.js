@@ -2,7 +2,6 @@ const WebSocket = require('ws');
 const fs = require('fs');
 const path = require('path');
 const { app } = require('electron');
-const net = require('net');
 
 function normalizeThemeSettings(settings = {}) {
     const transparentBackground = Boolean(settings.overlayTransparent);
@@ -11,8 +10,14 @@ function normalizeThemeSettings(settings = {}) {
         transparentBackground,
         text: settings.overlayText || '#ffffff',
         font: settings.overlayFont || 'ui-monospace',
-        fontSize: `${settings.overlayFontSize || 48}px`
+        fontSize: `${normalizeFontSize(settings.overlayFontSize)}px`
     };
+}
+
+function normalizeFontSize(value) {
+    const size = Number.parseFloat(value);
+    if (!Number.isFinite(size) || size <= 0) return 48;
+    return Math.min(Math.max(Math.round(size), 8), 1000);
 }
 
 class WebSocketServer {
@@ -30,34 +35,26 @@ class WebSocketServer {
     }
 
     initServer() {
-        // First, check if the port is available
-        const server = net.createServer();
-        
-        server.listen(this.port, () => {
-            // Port is available, close this test server
-            server.close(() => {
-                // Create WebSocket server
-                this.initWSServer();
-            });
-        }).on('error', (err) => {
-            if (err.code === 'EADDRINUSE') {
-                console.error(`Port ${this.port} is already in use. Attempting to close existing connections.`);
-                // Optionally, you could implement logic to find an alternative port
+        // The overlay only reads timer state and theme; it never sends commands,
+        // so small client messages are all that is needed.
+        this.wss = new WebSocket.Server({ port: this.port, maxPayload: 4 * 1024 });
+
+        this.wss.on('listening', () => {
+            this.logger.info(`WebSocket server started on port ${this.port}`);
+        });
+
+        this.wss.on('error', (error) => {
+            if (error.code === 'EADDRINUSE') {
+                this.logger.error(`Port ${this.port} is already in use. The overlay will not receive timer updates until it is free.`);
             } else {
-                console.error('Error starting server:', err);
+                this.logger.error('WebSocket Server Error:', error);
             }
         });
-    }
-
-    initWSServer() {
-        this.wss = new WebSocket.Server({ port: this.port });
 
         this.wss.on('connection', (ws) => {
             this.clients.add(ws);
-            this.logger.info('New client connected');
-            this.logger.info(`Total clients connected: ${this.clients.size}`);
+            this.logger.info(`New client connected. Total clients connected: ${this.clients.size}`);
 
-            // Send the current timer state and theme to the new client
             if (this.lastTimerState) {
                 ws.send(JSON.stringify(this.lastTimerState));
             }
@@ -66,34 +63,37 @@ class WebSocketServer {
                 try {
                     const data = JSON.parse(message);
                     if (data.type === 'getTheme') {
-                        this.logger.info('Received getTheme message');
                         ws.send(JSON.stringify({
                             type: 'theme',
                             settings: this.themeSettings
                         }));
                     }
                 } catch (error) {
-                    console.error('Error parsing message:', error);
+                    this.logger.warn('Error parsing overlay message:', error);
                 }
             });
 
             ws.on('close', () => {
                 this.clients.delete(ws);
-                this.logger.info('Client disconnected');
-                this.logger.info(`Total clients connected: ${this.clients.size}`);
+                this.logger.info(`Client disconnected. Total clients connected: ${this.clients.size}`);
             });
 
             ws.on('error', (error) => {
-                console.error('WebSocket Client Error:', error);
+                this.logger.warn('WebSocket Client Error:', error);
                 this.clients.delete(ws);
             });
         });
+    }
 
-        this.wss.on('error', (error) => {
-            console.error('WebSocket Server Error:', error);
-        });
-
-        this.logger.info(`WebSocket server started on port ${this.port}`);
+    close() {
+        for (const client of this.clients) {
+            client.terminate();
+        }
+        this.clients.clear();
+        if (this.wss) {
+            this.wss.close(() => this.logger.info('WebSocket server closed'));
+            this.wss = null;
+        }
     }
 
     loadThemeSettings() {
@@ -110,7 +110,7 @@ class WebSocketServer {
                 };
             }
         } catch (error) {
-            console.error('Error loading theme settings:', error);
+            this.logger.error('Error loading theme settings:', error);
         }
         
         // Default theme settings
@@ -128,7 +128,7 @@ class WebSocketServer {
             const themePath = path.join(app.getPath('userData'), 'theme_settings.json');
             fs.writeFileSync(themePath, JSON.stringify(settings), 'utf-8');
         } catch (error) {
-            console.error('Error saving theme settings:', error);
+            this.logger.error('Error saving theme settings:', error);
         }
     }
 

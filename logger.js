@@ -12,8 +12,24 @@ class Logger {
         this.logFolderPath = path.join(app.getPath('userData'), 'logs');
         this.logFilePath = path.join(this.logFolderPath, `log-${new Date().toISOString().replace(/:/g, '-')}.txt`);
         this.logLevel = 'info';
-        
+        this.maxLogFiles = 20;
+
         this.initializeLogFile();
+        this.pruneOldLogs();
+    }
+
+    pruneOldLogs() {
+        try {
+            const logs = fs.readdirSync(this.logFolderPath)
+                .filter(name => /^log-.*\.txt$/.test(name))
+                .sort()
+                .reverse();
+            for (const name of logs.slice(this.maxLogFiles)) {
+                fs.unlinkSync(path.join(this.logFolderPath, name));
+            }
+        } catch (error) {
+            console.error('Unable to prune old log files:', error);
+        }
     }
 
     initializeLogFile() {
@@ -57,8 +73,15 @@ class Logger {
         const timestamp = new Date().toISOString();
         const message = args
             .map(arg => {
-                if (typeof arg === 'object') {
-                    return JSON.stringify(arg);
+                if (arg instanceof Error) {
+                    return arg.stack || `${arg.name}: ${arg.message}`;
+                }
+                if (arg && typeof arg === 'object') {
+                    try {
+                        return JSON.stringify(arg);
+                    } catch {
+                        return String(arg);
+                    }
                 }
                 return String(arg);
             })

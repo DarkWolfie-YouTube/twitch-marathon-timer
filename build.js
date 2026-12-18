@@ -1,7 +1,6 @@
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 const builder = require('electron-builder');
 const Platform = builder.Platform;
-const os = require('os');
 
 // Configuration for the build
 const config = {

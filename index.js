@@ -4,7 +4,7 @@ const EventSubClient = require('./eventSubClient');
 const AuthManager = require('./authManager');
 const fs = require('fs');
 const TimerManager = require('./timerManager');
-const { checkForUpdates } = require('./updateChecker');
+const { checkForUpdates, getSettings, setPreReleaseCheck } = require('./updateChecker');
 const Logger = require('./logger');
 const { CachedFontDetector } = require('./fontDetector');
 
@@ -61,16 +61,9 @@ function ensureOverlayFile() {
         fs.mkdirSync(overlayDir, { recursive: true });
     }
 
-    // Delete overlay file if it already exists
-    if (fs.existsSync(targetPath)) {
-        fs.unlinkSync(targetPath);
-    }
-
-    // Copy overlay file if it doesn't exist or if we're in development
+    // Always refresh the overlay so it matches this app version.
     const sourceFile = path.join(__dirname, 'views', 'websocket-client.html');
-    if (!fs.existsSync(targetPath) || !app.isPackaged) {
-        fs.copyFileSync(sourceFile, targetPath);
-    }
+    fs.copyFileSync(sourceFile, targetPath);
 
     overlayPath = targetPath;
     return targetPath;
@@ -103,13 +96,15 @@ function createWindow() {
         icon: path.join(__dirname, 'build/icon.ico')
     });
 
+    // The UI is local only: never navigate the app window or open new ones.
+    mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
+
     mainWindow.loadFile(path.join(__dirname, 'views/index.html'));
-    if (logger){
-        logger.info('App started! Twitch Martahon Timer is now online!');
-    } else {
+    if (!logger) {
         logger = new Logger();
-        logger.info('App started! Twitch Martahon Timer is now online!');
     }
+    logger.info(`App started! Twitch Marathon Timer v${app.getVersion()} is now online!`);
 
     // Initialize AuthManager with user data path
     const userDataPath = app.getPath('userData');
@@ -119,7 +114,6 @@ function createWindow() {
     });
     timerManager = new TimerManager(logger);
     timerManager.setMainWindow(mainWindow);
-    timerManager.loadTimerState();
     fontDetector = new CachedFontDetector({ cacheDir: app.getPath('userData') });
 
 
@@ -136,15 +130,14 @@ function createWindow() {
         cancelAuthAttempt();
         clearInterval(tokenValidationTimer);
         if (eventSubClient) {
-            eventSubClient.disconnect();
+            eventSubClient.disconnect().catch(error => {
+                logger.warn('Unable to close Twitch EventSub:', error);
+            });
+            eventSubClient = null;
         }
         if (timerManager) {
-            timerManager.pauseTimer();
-        }
-        if (timerManager.wsServer && timerManager.wsServer.wss) {
-            timerManager.wsServer.wss.close(() => {
-                logger.info('WebSocket server closed');
-            });
+            timerManager.close();
+            timerManager = null;
         }
         mainWindow = null;
     });
@@ -269,6 +262,7 @@ async function startTwitchLogin() {
 function startTokenValidation() {
     clearInterval(tokenValidationTimer);
     tokenValidationTimer = setInterval(async () => {
+        if (!authManager) return;
         const storedToken = await authManager.getStoredToken();
         if (!storedToken) {
             if (eventSubClient) await eventSubClient.disconnect();
@@ -298,7 +292,7 @@ async function checkStoredToken() {
         }
     } catch (error) {
         logger.error('Error checking stored token:', error);
-        mainWindow.webContents.send('twitch-auth-error', { message: 'Failed to validate token' });
+        sendToRenderer('twitch-auth-error', { message: 'Failed to validate token' });
     }
 }
 
@@ -352,13 +346,15 @@ ipcMain.handle('window-maximize', () => {
 });
 
 ipcMain.handle('window-close', async () => {
-    if (mainWindow) {
-        if (eventSubClient) {
-           await eventSubClient.disconnect();
+    if (!mainWindow) return;
+    if (eventSubClient) {
+        try {
+            await eventSubClient.disconnect();
+        } catch (error) {
+            logger.warn('Unable to close Twitch EventSub:', error);
         }
-        await mainWindow.close();
-    
     }
+    if (mainWindow) mainWindow.close();
 });
 
 ipcMain.handle('twitch-login', () => startTwitchLogin());
@@ -385,30 +381,37 @@ ipcMain.handle('twitch-get-user', () => {
     return twitchUser;
 });
 
-//Testing Line
-
 // IPC Handler for updating timer settings
 ipcMain.on('update-timer-settings', (event, settings) => {
-    // Save settings to local storage
+    if (!settings || typeof settings !== 'object') return;
     const settingsPath = path.join(app.getPath('userData'), 'timer_settings.json');
 
-    
-    // Update timer settings
     timerSettings = {
         bitsTimeIncrement: finiteNumber(settings.bitsTimeIncrement, 0.01),
         tier1SubTime: finiteNumber(settings.tier1SubTime, 5),
         tier2SubTime: finiteNumber(settings.tier2SubTime, 10),
         tier3SubTime: finiteNumber(settings.tier3SubTime, 15)
     };
-    fs.writeFileSync(settingsPath, JSON.stringify(timerSettings), 'utf-8');
+    try {
+        fs.writeFileSync(settingsPath, JSON.stringify(timerSettings), 'utf-8');
+    } catch (error) {
+        logger.error('Error saving timer settings:', error);
+    }
+
+    // Live EventSub sessions use the new amounts straight away.
+    if (eventSubClient) {
+        eventSubClient.updateSettings(timerSettings);
+    }
 
     themeSettings = {
-        ...themeSettings,
-        ...settings
+        overlayBackground: settings.overlayBackground ?? themeSettings.overlayBackground,
+        overlayTransparent: settings.overlayTransparent ?? themeSettings.overlayTransparent,
+        overlayText: settings.overlayText ?? themeSettings.overlayText,
+        overlayFont: settings.overlayFont ?? themeSettings.overlayFont,
+        overlayFontSize: settings.overlayFontSize ?? themeSettings.overlayFontSize
     };
 
-    // Update theme if theme-related settings are present
-    if (timerManager.wsServer) {
+    if (timerManager?.wsServer) {
         logger.info('Updating theme settings');
         timerManager.wsServer.updateTheme(themeSettings);
     }
@@ -437,14 +440,10 @@ ipcMain.handle('check-for-updates', () => {
     checkForUpdates(mainWindow, false, logger);
 });
 
-ipcMain.handle('get-update-settings', () => {
-    const { getSettings } = require('./updateChecker');
-    return getSettings();
-});
+ipcMain.handle('get-update-settings', () => getSettings());
 
 ipcMain.handle('set-pre-release-check', (event, enabled) => {
-    const { setPreReleaseCheck } = require('./updateChecker');
-    setPreReleaseCheck(enabled);
+    setPreReleaseCheck(Boolean(enabled));
 });
 
 // Load saved settings on app startup
